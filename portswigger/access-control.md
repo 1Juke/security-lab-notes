@@ -9,6 +9,9 @@ Notes from the access control labs, one section per lab. No exact solutions, onl
 | Unprotected admin functionality | Apprentice | 2026-12-02 |
 | Unprotected admin functionality with unpredictable URL | Apprentice | 2026-12-02 |
 | User role controlled by a request parameter | Apprentice | 2026-12-02 |
+| User role can be modified in user profile | Apprentice | 2026-12-03 |
+| User ID controlled by request parameter | Apprentice | 2026-12-08 |
+| User ID controlled by request parameter, with unpredictable user IDs | Apprentice | 2026-12-08 |
 
 ## Key ideas
 
@@ -101,7 +104,88 @@ Notes from the access control labs, one section per lab. No exact solutions, onl
 - Derive the role from server-side session data tied to the account, never from a value the client can set.
 - Check the role on the server for every admin action, and deny by default.
 
+## User role can be modified in user profile
+
+2026-12-03 · Apprentice · vertical privilege escalation · Burp Repeater
+
+### What I learned
+
+- Burp Repeater takes one request and lets me edit and resend it freely, without going through the browser. Good for trying different values on the same request.
+- A profile-update request can carry more than it shows. Updating my email sent only an email field, but the response returned the whole user object, including `"roleid":1`.
+- Adding `"roleid":2` to the request body made the server change my role to admin. It trusted a field the user should never control.
+
+### How I found it
+
+1. Logged in, changed my email on the account page, and sent that request (`POST /my-account/change-email`) to Burp Repeater.
+2. The response returned my user object, including `"roleid":1`.
+3. Added `"roleid":2` to the JSON body and resent. The response showed `"roleid":2`.
+4. The role change saved to my account, so the admin panel opened in the browser and I deleted the user.
+
+### Vulnerability
+
+**What the flaw was:** the profile-update endpoint accepted a `roleid` field and used it to set the user's role. A normal user could make themselves an administrator.
+
+**Why it happened:** the server bound every field in the request body to the account, including one that decides privilege. This is mass assignment: trusting client input for fields that should be server-controlled.
+
+**How to fix it:**
+
+- Accept only the fields a user is allowed to change, here the email. Ignore anything else in the body.
+- Keep privilege fields like `roleid` server-side, changeable only through a separate, authorised admin action.
+
+## User ID controlled by request parameter
+
+2026-12-08 · Apprentice · horizontal privilege escalation (IDOR)
+
+### What I learned
+
+- Horizontal privilege escalation: reaching another user's data at the same level, not climbing to a higher role.
+- The account page identified the user by an `id` parameter in the URL, like `/my-account?id=wiener`. Changing it to another username returned that user's account page, including their API key.
+- This is an IDOR (insecure direct object reference): the app uses a user-supplied identifier to fetch a record, without checking the caller is allowed to see it.
+
+### How I found it
+
+1. Logged in and opened the account page. The URL contained `?id=wiener`.
+2. Changed the id to another username. The page returned that user's details, including their API key.
+
+### Vulnerability
+
+**What the flaw was:** the account page returned whichever user's data matched the `id` parameter, with no check that the logged-in user owned that account.
+
+**Why it happened:** the app trusted a user-controlled identifier to decide whose data to show, and skipped the ownership check. Simple to exploit, and very common in the real world.
+
+**How to fix it:**
+
+- On every request, check that the logged-in user is allowed to access the requested record. Don't rely on the identifier alone.
+- Prefer identifiers tied to the session over ones passed in the request, or verify ownership server-side before returning any data.
+
+## User ID controlled by request parameter, with unpredictable user IDs
+
+2026-12-08 · Apprentice · horizontal privilege escalation (IDOR)
+
+### What I learned
+
+- Same IDOR as before, but users are identified by a GUID (a long random ID) instead of a username, so the id can't just be guessed.
+- Unpredictable is not the same as secret. The app disclosed carlos's GUID elsewhere, on the blog where posts link to their author, so it could be harvested and reused.
+- Making an identifier hard to guess is not an access control. It only slows down an attacker who first has to find the id.
+
+### How I found it
+
+1. Found a blog post by carlos and followed the author link. The URL revealed his GUID.
+2. Put that GUID into the account page's `id` parameter and got carlos's account, including his API key.
+
+### Vulnerability
+
+**What the flaw was:** the account page returned any user's data by `id`, with no ownership check. The GUID only made the id harder to guess, not protected.
+
+**Why it happened:** the app relied on the identifier being unpredictable instead of checking authorisation, and then leaked that identifier elsewhere on the site.
+
+**How to fix it:**
+
+- Check on the server, on every request, that the logged-in user owns the requested record.
+- Don't treat an unguessable identifier as a security measure.
+
 ## Next
 
-- User role can be modified in user profile
-- Keep going through the access control labs; later ones cover URL-matching and method-based flaws
+- User ID controlled by request parameter with data leakage in redirect
+- Insecure direct object references (IDOR on a file or resource)
+- Then Practitioner labs (URL-based, method-based access control)
